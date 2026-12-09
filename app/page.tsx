@@ -1,0 +1,183 @@
+'use client';
+import { ReactNode, useMemo, useState } from 'react';
+import * as XLSX from 'xlsx';
+import { Built, Cfg, Row, build, isNumericCol, predict } from '@/lib/nb';
+
+const TITLE = 'Klasifikasi Tingkat Kepuasan Pelanggan Kopi Ajoe Batusangkar';
+const SUB = 'Prototype v1 · Categorical Naïve Bayes · Kelompok 2 · Sistem Informasi UIN Mahmud Yunus Batusangkar';
+const COL = ['#2E7D5B', '#E0A02E', '#C0504D', '#4A6FA5', '#7A5C99', '#2A9D8F'];
+const pct = (n: number) => (n * 100).toFixed(2) + '%';
+const sc = (n: number) => (n === 0 || n >= 1e-6 ? n.toFixed(6) : n.toExponential(3));
+const mk = (h: string, lines: string) => lines.trim().split('\n').map((l) => Object.fromEntries(l.trim().split(' ').map((v, i) => [h.split(',')[i], v])) as Row);
+const DEMOS: Record<string, Row[]> = {
+  'Contoh churn (slide)': mk('Lama Berlangganan,Jumlah Keluhan,Metode Bayar,Churn', `Baru Banyak Manual Ya
+Lama Sedikit Otomatis Tidak
+Baru Banyak Manual Ya
+Lama Sedikit Otomatis Tidak
+Baru Sedikit Manual Tidak
+Lama Sedikit Manual Ya
+Baru Banyak Otomatis Ya
+Lama Sedikit Otomatis Tidak
+Lama Sedikit Manual Tidak
+Baru Banyak Manual Ya
+Lama Banyak Otomatis Tidak
+Baru Sedikit Otomatis Tidak`),
+  'Contoh spam (slide)': mk('Tautan,Kata Promosi,Pengirim Dikenal,Lampiran,Subjek,Spam', `Ada Ada Tidak Ada Berlebihan Ya
+Ada Ada Tidak Tidak Berlebihan Ya
+Ada Tidak Tidak Ada Berlebihan Ya
+Ada Ada Ya Ada Normal Ya
+Ada Ada Tidak Ada Berlebihan Ya
+Tidak Ada Tidak Tidak Berlebihan Ya
+Ada Tidak Ya Ada Normal Ya
+Tidak Ada Tidak Tidak Berlebihan Ya
+Tidak Tidak Ya Tidak Normal Tidak
+Ada Tidak Ya Ada Normal Tidak
+Tidak Ada Ya Tidak Normal Tidak
+Ada Tidak Tidak Ada Normal Tidak
+Tidak Tidak Ya Ada Normal Tidak
+Ada Ada Tidak Tidak Berlebihan Tidak
+Tidak Ada Ya Ada Normal Tidak
+Tidak Tidak Tidak Tidak Berlebihan Tidak`),
+};
+
+function T({ h, r }: { h: string[]; r: ReactNode[][] }) {
+  return (<div className="tbl"><table><thead><tr>{h.map((x, i) => <th key={i}>{x}</th>)}</tr></thead>
+    <tbody>{r.map((row, i) => <tr key={i}>{row.map((c, j) => <td key={j}>{c}</td>)}</tr>)}</tbody></table></div>);
+}
+function Bars({ labels, vals, max }: { labels: string[]; vals: number[]; max: number }) {
+  return (<><div className="bars">{vals.map((v, i) => <div key={i} title={String(v)} style={{ height: `${(v / (max || 1)) * 100}%`, background: COL[i % COL.length] }} />)}</div>
+    <div className="bl">{labels.map((l, i) => <span key={i}>{l}</span>)}</div></>);
+}
+
+export default function Home() {
+  const [rows, setRows] = useState<Row[]>([]);
+  const [src, setSrc] = useState('');
+  const [cfg, setCfg] = useState<Cfg | null>(null);
+  const [tab, setTab] = useState(0);
+  const [inp, setInp] = useState<Record<string, string>>({});
+  const [who, setWho] = useState('Pelanggan Baru');
+  const [out, setOut] = useState<null | { name: string; r: ReturnType<typeof predict>; x: Record<string, string> }>(null);
+
+  const headers = rows[0] ? Object.keys(rows[0]) : [];
+  const set = (p: Partial<Cfg>) => setCfg((c) => c && { ...c, ...p });
+  function load(rs: Row[], label: string, split: Cfg['split'] = 'random') {
+    if (!rs.length) return;
+    const hs = Object.keys(rs[0]); const target = hs[hs.length - 1];
+    const features = hs.slice(0, -1).filter((h) => new Set(rs.map((r) => String(r[h]))).size <= 0.9 * rs.length);
+    const bins: Record<string, number> = {}; hs.forEach((h) => { if (isNumericCol(rs, h)) bins[h] = 3; });
+    setRows(rs); setSrc(label); setOut(null); setInp({}); setTab(0);
+    setCfg({ target, features, alpha: 1, bins, split, ratio: 0.2, seed: 42, splitCol: hs.find((h) => /split|latih|uji/i.test(h)) || '' });
+  }
+  async function onFile(f?: File) {
+    if (!f) return;
+    const wb = XLSX.read(await f.arrayBuffer(), { type: 'array' });
+    load(XLSX.utils.sheet_to_json<Row>(wb.Sheets[wb.SheetNames[0]], { defval: '' }), f.name);
+  }
+  const b: Built | null = useMemo(() => (cfg && rows.length ? build(rows, cfg) : null), [rows, cfg]);
+  const ok = !!b && !b.err;
+  const val = (f: string) => inp[f] ?? b!.values[f][0];
+  const idCol = cfg ? headers.find((h) => h !== cfg.target && !cfg.features.includes(h)) : undefined;
+
+  function exportXlsx() {
+    if (!b || !ok) return;
+    const wb = XLSX.utils.book_new(); const add = (n: string, a: any[][]) => XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(a), n);
+    add('Prior', [['Kelas', 'N(Cj)', 'Prior'], ...b.classes.map((c) => [c, b.N[c], b.prior[c]])]);
+    add('Likelihood', [['Fitur', 'Nilai', ...b.classes.map((c) => 'Freq ' + c), ...b.classes.map((c) => `P(x|${c})`)],
+      ...b.features.flatMap((f) => b.values[f].map((v) => [f, v, ...b.classes.map((c) => b.cnt[f][v][c]), ...b.classes.map((c) => b.lik(f, v, c))]))]);
+    add('Confusion Matrix', [['Aktual \\ Prediksi', ...b.classes], ...b.classes.map((c, i) => [c, ...b.conf[i]])]);
+    add('Metrik', [['Kelas', 'Precision', 'Recall', 'F1', 'Support'], ...b.classes.map((c, i) => [c, b.metrics[i].p, b.metrics[i].r, b.metrics[i].f, b.metrics[i].n]), ['Macro Avg', ...b.macro, '']]);
+    add('Hasil Uji', [[...b.features, 'Prediksi', 'Aktual'], ...b.testRows.map((t) => [...b.features.map((f) => b.X[t.i][f]), t.pred, b.y[t.i]])]);
+    XLSX.writeFile(wb, 'hasil-naive-bayes.xlsx');
+  }
+
+  return (
+    <div className="app">
+      <aside>
+        <h3 style={{ marginTop: 0 }}>⚙️ Parameter Model</h3>
+        {cfg && (<>
+          <label>Laplace smoothing (α)</label>
+          <input type="number" min={0} step={0.5} value={cfg.alpha} onChange={(e) => set({ alpha: Math.max(0, Number(e.target.value)) })} />
+          {ok && b && <div className="info">Data latih {b.train.length} · Data uji {b.test.length}{cfg.split === 'random' ? ` (stratified ${Math.round((1 - cfg.ratio) * 100)}:${Math.round(cfg.ratio * 100)}, seed ${cfg.seed})` : cfg.split === 'column' ? ' (dari kolom penanda)' : ' (semua data untuk latih)'}.</div>}
+          <details><summary>Pengaturan kolom & pembagian data</summary>
+            <label>Kolom target (label)</label>
+            <select value={cfg.target} onChange={(e) => set({ target: e.target.value, features: cfg.features.filter((f) => f !== e.target.value) })}>{headers.map((h) => <option key={h}>{h}</option>)}</select>
+            <label>Kolom fitur (hilangkan centang untuk kode/nama)</label>
+            {headers.filter((h) => h !== cfg.target).map((h) => (<div key={h}>
+              <label style={{ margin: '2px 0' }}><input type="checkbox" checked={cfg.features.includes(h)} onChange={() => set({ features: cfg.features.includes(h) ? cfg.features.filter((f) => f !== h) : [...cfg.features, h] })} />{h}</label>
+              {cfg.features.includes(h) && isNumericCol(rows, h) && <label>Jumlah rentang untuk {h} (0 = tanpa binning)<input type="number" min={0} value={cfg.bins[h] ?? 0} onChange={(e) => set({ bins: { ...cfg.bins, [h]: Number(e.target.value) } })} /></label>}
+            </div>))}
+            <label>Pembagian data</label>
+            <select value={cfg.split} onChange={(e) => set({ split: e.target.value as Cfg['split'] })}>
+              <option value="random">Acak stratified (seed tetap)</option><option value="column">Pakai kolom Latih/Uji</option><option value="all">Semua data jadi data latih</option></select>
+            {cfg.split === 'random' && <><label>Porsi data uji (0.1–0.5)</label><input type="number" step={0.05} min={0.1} max={0.5} value={cfg.ratio} onChange={(e) => set({ ratio: Number(e.target.value) })} />
+              <label>Seed</label><input type="number" value={cfg.seed} onChange={(e) => set({ seed: Number(e.target.value) })} /></>}
+            {cfg.split === 'column' && <><label>Kolom penanda (isi: Latih / Uji)</label><select value={cfg.splitCol} onChange={(e) => set({ splitCol: e.target.value })}><option value="">-</option>{headers.map((h) => <option key={h}>{h}</option>)}</select></>}
+          </details>
+        </>)}
+        <details open={!cfg}><summary>Data</summary>
+          <label>Unggah .xlsx / .csv (baris 1 = header)</label>
+          <input type="file" accept=".xlsx,.xls,.csv" onChange={(e) => onFile(e.target.files?.[0])} />
+          {Object.keys(DEMOS).map((k) => <button key={k} className="btn alt" onClick={() => load(DEMOS[k], k, 'all')}>{k}</button>)}
+        </details>
+        {ok && <button className="btn alt" style={{ marginTop: 12 }} onClick={exportXlsx}>Unduh hasil (.xlsx)</button>}
+      </aside>
+      <main>
+        <h1>☕ {TITLE}</h1><div className="sub">{SUB}</div>
+        {!cfg && <div className="info">Mulai dengan mengunggah dataset berlabel di panel kiri, atau coba contoh dari slide materi.</div>}
+        {b && b.err && <div className="warn">{b.err}</div>}
+        {ok && b && cfg && (<>
+          <div className="tabs">{['🔮 Prediksi', '📐 Prior & Likelihood', '📊 Evaluasi Model', '🗂️ Dataset'].map((t, i) => <button key={t} className={tab === i ? 'on' : ''} onClick={() => setTab(i)}>{t}</button>)}</div>
+          {b.warns.map((w) => <div className="warn" key={w}>{w}</div>)}
+
+          {tab === 0 && (<div className="cols"><div>
+            <h2>Panel Input Data Baru</h2>
+            <label>Nama / inisial</label><input value={who} onChange={(e) => setWho(e.target.value)} />
+            {b.features.map((f) => (<div key={f}><label>{f}</label><select value={val(f)} onChange={(e) => setInp({ ...inp, [f]: e.target.value })}>{b.values[f].map((v) => <option key={v}>{v}</option>)}</select></div>))}
+            <button className="btn" onClick={() => { const x = Object.fromEntries(b.features.map((f) => [f, val(f)])); setOut({ name: who, r: predict(b, x), x }); }}>Klasifikasikan</button>
+          </div><div>
+            <h2>Hasil Klasifikasi & Probabilitas Posterior</h2>
+            {out && (out.r.probs ? (<>
+              <div className="card" style={{ background: COL[out.r.best % COL.length] }}>Prediksi {cfg.target} untuk {out.name}<b>{b.classes[out.r.best]} · {pct(out.r.probs[out.r.best])}</b></div>
+              <T h={['Kelas', 'Skor (prior × likelihood)', 'Probabilitas']} r={b.classes.map((c, i) => [c, sc(out.r.scores[i]), pct(out.r.probs![i])])} />
+              <Bars labels={b.classes} vals={out.r.probs.map((p) => p * 100)} max={100} />
+              <details><summary>Lihat rincian perhitungan</summary>
+                {b.classes.map((c, i) => (<p key={c}><b>{c}</b>:<br /><code>P({c}) = {b.prior[c].toFixed(4)}{b.features.map((f) => ` × P(${out.x[f]}|${c}) = ${b.lik(f, out.x[f], c).toFixed(4)}`).join('')} → skor {sc(out.r.scores[i])}</code></p>))}
+                <p><code>Probabilitas = skor kelas ÷ jumlah semua skor</code></p></details>
+            </>) : <div className="warn">Semua skor kelas bernilai 0 (kombinasi fitur belum pernah muncul pada data latih). Naikkan Laplace α menjadi 1.</div>)}
+            {!out && <div className="info">Pilih nilai fitur lalu klik Klasifikasikan.</div>}
+          </div></div>)}
+
+          {tab === 1 && (<>
+            <h2>Probabilitas Prior ({b.train.length} data latih)</h2>
+            <T h={['Kelas', 'N(Cj)', 'Prior P(Cj)']} r={b.classes.map((c) => [c, b.N[c], b.prior[c].toFixed(6)])} />
+            <h2>Likelihood per Fitur (Laplace α = {cfg.alpha})</h2>
+            {b.features.map((f) => (<div key={f}><h3>{f}</h3>
+              <T h={['Nilai', ...b.classes.map((c) => 'Freq ' + c), ...b.classes.map((c) => `P(x|${c})`)]}
+                r={b.values[f].map((v) => [v, ...b.classes.map((c) => b.cnt[f][v][c]), ...b.classes.map((c) => b.lik(f, v, c).toFixed(6))])} /></div>))}
+          </>)}
+
+          {tab === 2 && (b.test.length === 0 ? <div className="info">Tidak ada data uji. Ubah pembagian data di sidebar untuk melihat evaluasi.</div> : (<>
+            <div className="stats"><div>Akurasi data uji<b>{pct(b.acc)}</b></div><div>Prediksi benar<b>{b.testRows.filter((t) => t.pred === b.y[t.i]).length} dari {b.test.length}</b></div><div>Data latih / uji<b>{b.train.length} / {b.test.length}</b></div></div>
+            <div className="cols"><div><h3>Confusion Matrix (baris = aktual, kolom = prediksi)</h3>
+              <T h={['Aktual', ...b.classes]} r={b.classes.map((c, i) => [c, ...b.conf[i]])} /></div>
+              <div><h3>Metrik per kelas</h3>
+                <T h={['Kelas', 'Precision', 'Recall', 'F1-Score', 'Support']} r={[...b.classes.map((c, i) => [c, pct(b.metrics[i].p), pct(b.metrics[i].r), pct(b.metrics[i].f), b.metrics[i].n]), ['Macro Avg', pct(b.macro[0]), pct(b.macro[1]), pct(b.macro[2]), b.test.length]]} /></div></div>
+            <h3>Hasil prediksi {b.test.length} data uji</h3>
+            <div className="tbl sc"><table><thead><tr>{idCol && <th>{idCol}</th>}{b.features.map((f) => <th key={f}>{f}</th>)}{b.classes.map((c) => <th key={c}>P({c})</th>)}<th>Prediksi</th><th>Aktual</th><th>Status</th></tr></thead>
+              <tbody>{b.testRows.map((t) => (<tr key={t.i}>{idCol && <td>{String(b.raw[t.i][idCol])}</td>}{b.features.map((f) => <td key={f}>{b.X[t.i][f]}</td>)}
+                {b.classes.map((c, k) => <td key={c}>{t.probs ? pct(t.probs[k]) : '-'}</td>)}<td>{t.pred}</td><td>{b.y[t.i]}</td>
+                <td className={t.pred === b.y[t.i] ? '' : 'bad'}>{t.pred === b.y[t.i] ? 'Sesuai' : 'Tidak Sesuai'}</td></tr>))}</tbody></table></div>
+          </>))}
+
+          {tab === 3 && (<>
+            <h2>Dataset bersih ({b.raw.length} data valid)</h2>
+            <p className="sub">Sumber: {src}</p>
+            <div className="tbl sc"><table><thead><tr>{headers.map((h) => <th key={h}>{h}</th>)}</tr></thead>
+              <tbody>{b.raw.map((r, i) => <tr key={i}>{headers.map((h) => <td key={h}>{String(r[h])}</td>)}</tr>)}</tbody></table></div>
+            {(() => { const n = b.classes.map((c) => b.y.filter((v) => v === c).length); return <Bars labels={b.classes} vals={n} max={Math.max(...n)} />; })()}
+          </>)}
+        </>)}
+      </main>
+    </div>
+  );
+}
