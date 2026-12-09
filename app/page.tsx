@@ -1,16 +1,22 @@
 'use client';
-import { ReactNode, useMemo, useState } from 'react';
+import { ReactNode, useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
 import { Built, Cfg, Row, build, isNumericCol, predict } from '@/lib/nb';
 
-const TITLE = 'Klasifikasi Tingkat Kepuasan Pelanggan Kopi Ajoe Batusangkar';
-const SUB = 'Prototype v1 · Categorical Naïve Bayes · Kelompok 2 · Sistem Informasi UIN Mahmud Yunus Batusangkar';
+const DEFAULT_TITLE = 'Klasifikasi Naïve Bayes';
+// Ubah label/nama file menjadi judul kasus Title Case: buang ekstensi, ganti _ / - dengan spasi.
+const titleFrom = (name: string) => name
+  .replace(/\.[^.]+$/, '')
+  .replace(/[_-]+/g, ' ')
+  .replace(/\s+/g, ' ')
+  .trim()
+  .replace(/\p{L}[\p{L}']*/gu, (w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase());
 const COL = ['#2E7D5B', '#E0A02E', '#C0504D', '#4A6FA5', '#7A5C99', '#2A9D8F'];
 const pct = (n: number) => (n * 100).toFixed(2) + '%';
 const sc = (n: number) => (n === 0 || n >= 1e-6 ? n.toFixed(6) : n.toExponential(3));
 const mk = (h: string, lines: string) => lines.trim().split('\n').map((l) => Object.fromEntries(l.trim().split(' ').map((v, i) => [h.split(',')[i], v])) as Row);
 const DEMOS: Record<string, Row[]> = {
-  'Contoh churn (slide)': mk('Lama Berlangganan,Jumlah Keluhan,Metode Bayar,Churn', `Baru Banyak Manual Ya
+  'Contoh kasus: Churn': mk('Lama Berlangganan,Jumlah Keluhan,Metode Bayar,Churn', `Baru Banyak Manual Ya
 Lama Sedikit Otomatis Tidak
 Baru Banyak Manual Ya
 Lama Sedikit Otomatis Tidak
@@ -22,7 +28,7 @@ Lama Sedikit Manual Tidak
 Baru Banyak Manual Ya
 Lama Banyak Otomatis Tidak
 Baru Sedikit Otomatis Tidak`),
-  'Contoh spam (slide)': mk('Tautan,Kata Promosi,Pengirim Dikenal,Lampiran,Subjek,Spam', `Ada Ada Tidak Ada Berlebihan Ya
+  'Contoh kasus: Spam': mk('Tautan,Kata Promosi,Pengirim Dikenal,Lampiran,Subjek,Spam', `Ada Ada Tidak Ada Berlebihan Ya
 Ada Ada Tidak Tidak Berlebihan Ya
 Ada Tidak Tidak Ada Berlebihan Ya
 Ada Ada Ya Ada Normal Ya
@@ -57,16 +63,26 @@ export default function Home() {
   const [inp, setInp] = useState<Record<string, string>>({});
   const [who, setWho] = useState('Pelanggan Baru');
   const [out, setOut] = useState<null | { name: string; r: ReturnType<typeof predict>; x: Record<string, string> }>(null);
+  const [caseTitle, setCaseTitle] = useState(DEFAULT_TITLE);
+  const [editingTitle, setEditingTitle] = useState(false);
+  const [draftTitle, setDraftTitle] = useState('');
+  const cancelEdit = useRef(false);
 
   const headers = rows[0] ? Object.keys(rows[0]) : [];
   const set = (p: Partial<Cfg>) => setCfg((c) => c && { ...c, ...p });
-  function load(rs: Row[], label: string, split: Cfg['split'] = 'random') {
+  function load(rs: Row[], label: string, split: Cfg['split'] = 'random', title = titleFrom(label)) {
     if (!rs.length) return;
     const hs = Object.keys(rs[0]); const target = hs[hs.length - 1];
     const features = hs.slice(0, -1).filter((h) => new Set(rs.map((r) => String(r[h]))).size <= 0.9 * rs.length);
     const bins: Record<string, number> = {}; hs.forEach((h) => { if (isNumericCol(rs, h)) bins[h] = 3; });
-    setRows(rs); setSrc(label); setOut(null); setInp({}); setTab(0);
+    setRows(rs); setSrc(label); setOut(null); setInp({}); setTab(0); setCaseTitle(title || DEFAULT_TITLE);
     setCfg({ target, features, alpha: 1, bins, split, ratio: 0.2, seed: 42, splitCol: hs.find((h) => /split|latih|uji/i.test(h)) || '' });
+  }
+  function startEditTitle() { setDraftTitle(caseTitle); cancelEdit.current = false; setEditingTitle(true); }
+  function commitTitle() {
+    if (cancelEdit.current) { cancelEdit.current = false; return; }
+    setCaseTitle(draftTitle.trim() || DEFAULT_TITLE);
+    setEditingTitle(false);
   }
   async function onFile(f?: File) {
     if (!f) return;
@@ -87,7 +103,8 @@ export default function Home() {
     add('Confusion Matrix', [['Aktual \\ Prediksi', ...b.classes], ...b.classes.map((c, i) => [c, ...b.conf[i]])]);
     add('Metrik', [['Kelas', 'Precision', 'Recall', 'F1', 'Support'], ...b.classes.map((c, i) => [c, b.metrics[i].p, b.metrics[i].r, b.metrics[i].f, b.metrics[i].n]), ['Macro Avg', ...b.macro, '']]);
     add('Hasil Uji', [[...b.features, 'Prediksi', 'Aktual'], ...b.testRows.map((t) => [...b.features.map((f) => b.X[t.i][f]), t.pred, b.y[t.i]])]);
-    XLSX.writeFile(wb, 'hasil-naive-bayes.xlsx');
+    const fileBase = caseTitle.replace(/[\\/:*?"<>|]+/g, '').replace(/\s+/g, ' ').trim() || 'hasil-naive-bayes';
+    XLSX.writeFile(wb, `${fileBase}.xlsx`);
   }
 
   return (
@@ -122,8 +139,32 @@ export default function Home() {
         {ok && <button className="btn alt" style={{ marginTop: 12 }} onClick={exportXlsx}>Unduh hasil (.xlsx)</button>}
       </aside>
       <main>
-        <h1>☕ {TITLE}</h1><div className="sub">{SUB}</div>
-        {!cfg && <div className="info">Mulai dengan mengunggah dataset berlabel di panel kiri, atau coba contoh dari slide materi.</div>}
+        <div className="title-row">
+          {editingTitle ? (
+            <input
+              className="title-input"
+              autoFocus
+              value={draftTitle}
+              placeholder="Masukkan Judul Kasus..."
+              onChange={(e) => setDraftTitle(e.target.value)}
+              onBlur={commitTitle}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') { e.preventDefault(); commitTitle(); }
+                else if (e.key === 'Escape') { cancelEdit.current = true; setEditingTitle(false); }
+              }}
+            />
+          ) : (
+            <h1 className="case-title" onClick={startEditTitle} title="Klik untuk mengubah judul kasus" role="button" tabIndex={0}
+              onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); startEditTitle(); } }}>
+              {caseTitle}
+              <svg className="edit-ico" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
+              </svg>
+            </h1>
+          )}
+        </div>
+        <div className="sub">{cfg ? `Categorical Naïve Bayes · ${src}` : 'Categorical Naïve Bayes'}</div>
+        {!cfg && <div className="info">Mulai dengan mengunggah dataset berlabel di panel kiri, atau coba contoh dari kasus yang ada.</div>}
         {b && b.err && <div className="warn">{b.err}</div>}
         {ok && b && cfg && (<>
           <div className="tabs">{['🔮 Prediksi', '📐 Prior & Likelihood', '📊 Evaluasi Model', '🗂️ Dataset'].map((t, i) => <button key={t} className={tab === i ? 'on' : ''} onClick={() => setTab(i)}>{t}</button>)}</div>

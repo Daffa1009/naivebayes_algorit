@@ -6,6 +6,12 @@ aside{background:var(--side);padding:24px 18px;border-right:1px solid var(--line
 main{padding:24px 32px;max-width:1200px;width:100%}
 @media(max-width:800px){.app{grid-template-columns:1fr}aside{border-right:0;border-bottom:1px solid var(--line)}main{padding:16px}}
 h1{font-size:clamp(1.6rem,4vw,2.4rem);line-height:1.15;margin:0 0 6px}
+.case-title{display:inline-flex;align-items:center;gap:10px;cursor:pointer;border-radius:8px;padding:2px 6px 2px 0;max-width:100%}
+.case-title:hover{color:var(--red)}
+.case-title:focus-visible{outline:2px solid var(--red);outline-offset:3px}
+.edit-ico{flex:none;opacity:.35;transition:opacity .15s}
+.case-title:hover .edit-ico,.case-title:focus-visible .edit-ico{opacity:.85}
+.title-input{font-size:clamp(1.6rem,4vw,2.4rem);font-weight:700;line-height:1.15;font-family:inherit;padding:4px 10px;margin:0;border:1px solid var(--red);border-radius:8px;background:#fff;width:100%}
 h2{font-size:1.5rem;margin:18px 0 10px}h3{font-size:1.05rem;margin:16px 0 6px}
 .sub{color:#777;font-size:.9rem}
 .info{background:#EAF2FD;color:#1C4E9B;padding:12px 14px;border-radius:8px;margin:14px 0}
