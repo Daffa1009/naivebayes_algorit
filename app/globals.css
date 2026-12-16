@@ -39,3 +39,16 @@ th{background:#F7F6F3;font-weight:400;color:#666;position:sticky;top:0}
 .bad{color:var(--red);font-weight:700}
 details{margin:10px 0}summary{cursor:pointer}
 code{font-size:.85rem;word-break:break-word}
+.btn:disabled{opacity:.6;cursor:not-allowed}
+.insight-head{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;flex-wrap:wrap;margin-top:4px}
+.insight-head > div{flex:1 1 340px}
+.insight-btn{width:auto;margin-top:0;white-space:nowrap}
+.insight-meta{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:12px 0;font-size:.85rem;color:#666}
+.insight-meta .btn{margin-top:0}
+.insight-card{border:1px solid var(--line);border-radius:12px;padding:16px 20px;margin:14px 0;background:#fff}
+.insight-card h3{margin:0 0 8px}
+.insight-card p{margin:0;white-space:pre-line}
+.insight-card ul{margin:0;padding-left:20px}
+.insight-card li{margin:6px 0}
+.insight-loading{animation:insightPulse 1.4s ease-in-out infinite}
+@keyframes insightPulse{0%,100%{opacity:1}50%{opacity:.65}}

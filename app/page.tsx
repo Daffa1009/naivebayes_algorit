@@ -46,6 +46,20 @@ Tidak Ada Ya Ada Normal Tidak
 Tidak Tidak Tidak Tidak Berlebihan Tidak`),
 };
 
+type InsightData = { ringkasan: string; penyebab: string[]; saran_bisnis: string[]; provider?: string };
+type InsightState = { data: InsightData; fp: string; at: string };
+
+const insightToText = (d: InsightData) => [
+  'Ringkasan Hasil',
+  d.ringkasan,
+  '',
+  'Kenapa Hasilnya Seperti Ini',
+  ...d.penyebab.map((s) => `- ${s}`),
+  '',
+  'Saran Bisnis / Tindak Lanjut',
+  ...d.saran_bisnis.map((s) => `- ${s}`),
+].join('\n');
+
 function T({ h, r }: { h: string[]; r: ReactNode[][] }) {
   return (<div className="tbl"><table><thead><tr>{h.map((x, i) => <th key={i}>{x}</th>)}</tr></thead>
     <tbody>{r.map((row, i) => <tr key={i}>{row.map((c, j) => <td key={j}>{c}</td>)}</tr>)}</tbody></table></div>);
@@ -67,6 +81,11 @@ export default function Home() {
   const [editingTitle, setEditingTitle] = useState(false);
   const [draftTitle, setDraftTitle] = useState('');
   const cancelEdit = useRef(false);
+  const [insight, setInsight] = useState<InsightState | null>(null);
+  const [insightLoading, setInsightLoading] = useState(false);
+  const [insightError, setInsightError] = useState('');
+  const [insightCopied, setInsightCopied] = useState(false);
+  const insightReq = useRef(0);
 
   const headers = rows[0] ? Object.keys(rows[0]) : [];
   const set = (p: Partial<Cfg>) => setCfg((c) => c && { ...c, ...p });
@@ -75,7 +94,9 @@ export default function Home() {
     const hs = Object.keys(rs[0]); const target = hs[hs.length - 1];
     const features = hs.slice(0, -1).filter((h) => new Set(rs.map((r) => String(r[h]))).size <= 0.9 * rs.length);
     const bins: Record<string, number> = {}; hs.forEach((h) => { if (isNumericCol(rs, h)) bins[h] = 3; });
+    insightReq.current++;
     setRows(rs); setSrc(label); setOut(null); setInp({}); setTab(0); setCaseTitle(title || DEFAULT_TITLE);
+    setInsight(null); setInsightLoading(false); setInsightError(''); setInsightCopied(false);
     setCfg({ target, features, alpha: 1, bins, split, ratio: 0.2, seed: 42, splitCol: hs.find((h) => /split|latih|uji/i.test(h)) || '' });
   }
   function startEditTitle() { setDraftTitle(caseTitle); cancelEdit.current = false; setEditingTitle(true); }
@@ -94,6 +115,103 @@ export default function Home() {
   const val = (f: string) => inp[f] ?? b!.values[f][0];
   const idCol = cfg ? headers.find((h) => h !== cfg.target && !cfg.features.includes(h)) : undefined;
 
+  // Ringkasan statistik saja (tanpa data mentah) untuk dikirim ke /api/insight.
+  const insightPayload = useMemo(() => {
+    if (!b || !ok || !cfg) return null;
+    const fitur = b.features.map((f) => {
+      const perKelas: Record<string, { kategori: string; likelihood: number }> = {};
+      b.classes.forEach((c) => {
+        let bestV = b.values[f][0];
+        let bestL = -1;
+        b.values[f].forEach((v) => {
+          const l = b.lik(f, v, c);
+          if (l > bestL) { bestL = l; bestV = v; }
+        });
+        perKelas[c] = { kategori: bestV, likelihood: Number(bestL.toFixed(6)) };
+      });
+      return { fitur: f, kategori_paling_berpengaruh: perKelas };
+    });
+    const prediksiAktif = out && out.r.probs
+      ? {
+          nama_sampel: out.name,
+          nilai_fitur: out.x,
+          prediksi_kelas: b.classes[out.r.best],
+          probabilitas_persen: Object.fromEntries(b.classes.map((c, i) => [c, Number((out.r.probs![i] * 100).toFixed(2))])),
+        }
+      : null;
+    return {
+      judul_kasus: caseTitle,
+      kolom_target: cfg.target,
+      kelas_target: b.classes.map((c) => ({
+        kelas: c,
+        prior: Number(b.prior[c].toFixed(6)),
+        prior_persen: Number((b.prior[c] * 100).toFixed(2)),
+        jumlah_data_latih: b.N[c],
+      })),
+      fitur,
+      evaluasi_model: {
+        akurasi_persen: b.test.length ? Number((b.acc * 100).toFixed(2)) : null,
+        macro_f1_persen: b.test.length ? Number((b.macro[2] * 100).toFixed(2)) : null,
+        laplace_alpha: cfg.alpha,
+        jumlah_data_latih: b.train.length,
+        jumlah_data_uji: b.test.length,
+        catatan_kelas_minoritas: b.warns,
+      },
+      prediksi_aktif: prediksiAktif,
+    };
+  }, [b, ok, cfg, caseTitle, out]);
+  const insightFp = insightPayload ? JSON.stringify(insightPayload) : '';
+  const insightStale = !!insight && insight.fp !== insightFp;
+
+  async function generateInsight() {
+    if (!insightPayload || insightLoading) return;
+    const reqId = ++insightReq.current;
+    const fp = JSON.stringify(insightPayload);
+    setInsightLoading(true); setInsightError(''); setInsightCopied(false);
+    try {
+      const res = await fetch('/api/insight', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: fp,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (reqId !== insightReq.current) return;
+      if (!res.ok) throw new Error(typeof data?.error === 'string' && data.error ? data.error : `Gagal memuat insight (HTTP ${res.status}).`);
+      const list = (v: unknown) => (Array.isArray(v) ? v.map(String).map((s) => s.trim()).filter(Boolean) : v ? [String(v).trim()] : []);
+      const norm: InsightData = {
+        ringkasan: Array.isArray(data?.ringkasan) ? data.ringkasan.join('\n\n') : String(data?.ringkasan ?? '').trim(),
+        penyebab: list(data?.penyebab),
+        saran_bisnis: list(data?.saran_bisnis),
+        provider: typeof data?.provider === 'string' ? data.provider : undefined,
+      };
+      if (!norm.ringkasan && !norm.penyebab.length && !norm.saran_bisnis.length) throw new Error('Respons AI kosong. Silakan coba lagi.');
+      setInsight({ data: norm, fp, at: new Date().toLocaleString('id-ID') });
+    } catch (e) {
+      if (reqId !== insightReq.current) return;
+      setInsightError(e instanceof Error ? e.message : 'Terjadi kesalahan saat meminta insight.');
+    } finally {
+      if (reqId === insightReq.current) setInsightLoading(false);
+    }
+  }
+
+  async function copyInsight() {
+    if (!insight) return;
+    const text = insightToText(insight.data);
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+        document.body.appendChild(ta); ta.select(); document.execCommand('copy'); document.body.removeChild(ta);
+      }
+      setInsightCopied(true);
+      setTimeout(() => setInsightCopied(false), 2200);
+    } catch {
+      setInsightError('Gagal menyalin ke clipboard. Silakan salin teks secara manual.');
+    }
+  }
+
   function exportXlsx() {
     if (!b || !ok) return;
     const wb = XLSX.utils.book_new(); const add = (n: string, a: any[][]) => XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(a), n);
@@ -103,6 +221,24 @@ export default function Home() {
     add('Confusion Matrix', [['Aktual \\ Prediksi', ...b.classes], ...b.classes.map((c, i) => [c, ...b.conf[i]])]);
     add('Metrik', [['Kelas', 'Precision', 'Recall', 'F1', 'Support'], ...b.classes.map((c, i) => [c, b.metrics[i].p, b.metrics[i].r, b.metrics[i].f, b.metrics[i].n]), ['Macro Avg', ...b.macro, '']]);
     add('Hasil Uji', [[...b.features, 'Prediksi', 'Aktual'], ...b.testRows.map((t) => [...b.features.map((f) => b.X[t.i][f]), t.pred, b.y[t.i]])]);
+    if (insight) {
+      const d = insight.data;
+      add('Insight AI', [
+        ['Insight & Saran AI', ''],
+        ['Judul Kasus', caseTitle],
+        ['Dibuat', insight.at],
+        ['Sumber AI', d.provider || '-'],
+        ['Status Data', insightStale ? 'Data/parameter berubah setelah insight dibuat' : 'Sesuai data saat ini'],
+        [],
+        ['Ringkasan Hasil', d.ringkasan],
+        [],
+        ['Kenapa Hasilnya Seperti Ini', ''],
+        ...d.penyebab.map((s, i) => [`${i + 1}.`, s]),
+        [],
+        ['Saran Bisnis / Tindak Lanjut', ''],
+        ...d.saran_bisnis.map((s, i) => [`${i + 1}.`, s]),
+      ]);
+    }
     const fileBase = caseTitle.replace(/[\\/:*?"<>|]+/g, '').replace(/\s+/g, ' ').trim() || 'hasil-naive-bayes';
     XLSX.writeFile(wb, `${fileBase}.xlsx`);
   }
@@ -167,7 +303,7 @@ export default function Home() {
         {!cfg && <div className="info">Mulai dengan mengunggah dataset berlabel di panel kiri, atau coba contoh dari kasus yang ada.</div>}
         {b && b.err && <div className="warn">{b.err}</div>}
         {ok && b && cfg && (<>
-          <div className="tabs">{['🔮 Prediksi', '📐 Prior & Likelihood', '📊 Evaluasi Model', '🗂️ Dataset'].map((t, i) => <button key={t} className={tab === i ? 'on' : ''} onClick={() => setTab(i)}>{t}</button>)}</div>
+          <div className="tabs">{['🔮 Prediksi', '📐 Prior & Likelihood', '📊 Evaluasi Model', '🗂️ Dataset', '✨ Insight & Saran AI'].map((t, i) => <button key={t} className={tab === i ? 'on' : ''} onClick={() => setTab(i)}>{t}</button>)}</div>
           {b.warns.map((w) => <div className="warn" key={w}>{w}</div>)}
 
           {tab === 0 && (<div className="cols"><div>
@@ -216,6 +352,50 @@ export default function Home() {
             <div className="tbl sc"><table><thead><tr>{headers.map((h) => <th key={h}>{h}</th>)}</tr></thead>
               <tbody>{b.raw.map((r, i) => <tr key={i}>{headers.map((h) => <td key={h}>{String(r[h])}</td>)}</tr>)}</tbody></table></div>
             {(() => { const n = b.classes.map((c) => b.y.filter((v) => v === c).length); return <Bars labels={b.classes} vals={n} max={Math.max(...n)} />; })()}
+          </>)}
+
+          {tab === 4 && (<>
+            <div className="insight-head">
+              <div>
+                <h2 style={{ marginTop: 0 }}>Insight & Saran AI</h2>
+                <p className="sub" style={{ margin: 0 }}>
+                  AI menganalisis ringkasan statistik model (prior, kategori paling berpengaruh per kelas, evaluasi, dan prediksi aktif bila ada) — bukan dataset mentah. Insight tidak dibuat otomatis saat parameter berubah; tekan tombol untuk menghemat kuota API.
+                </p>
+              </div>
+              <button className="btn insight-btn" onClick={generateInsight} disabled={insightLoading || !insightPayload}>
+                {insightLoading ? '⏳ Menganalisis...' : insight ? (insightStale ? '🔄 Perbarui Insight & Saran AI' : '🔄 Generate Ulang Insight & Saran AI') : '✨ Generate Insight & Saran AI'}
+              </button>
+            </div>
+            {insightError && <div className="warn" role="alert">⚠️ {insightError}</div>}
+            {insightLoading && <div className="info insight-loading">Sedang meminta analisis ke AI, mohon tunggu beberapa detik...</div>}
+            {insight && insightStale && (
+              <div className="warn">🔄 Data, parameter, atau judul kasus telah berubah sejak insight ini dibuat. Tekan tombol “Perbarui Insight & Saran AI” untuk memperbarui hasil.</div>
+            )}
+            {insight && (
+              <>
+                <div className="insight-meta">
+                  <span>Dibuat: {insight.at}</span>
+                  {insight.data.provider && <span>Sumber AI: {insight.data.provider}</span>}
+                  <button className="btn alt" type="button" onClick={copyInsight}>{insightCopied ? '✅ Tersalin!' : '📋 Salin Insight'}</button>
+                </div>
+                <div className="insight-card">
+                  <h3>📝 Ringkasan Hasil</h3>
+                  {insight.data.ringkasan && <p>{insight.data.ringkasan}</p>}
+                </div>
+                <div className="insight-card">
+                  <h3>🔍 Kenapa Hasilnya Seperti Ini</h3>
+                  {insight.data.penyebab.length > 0 && <ul>{insight.data.penyebab.map((s, i) => <li key={i}>{s}</li>)}</ul>}
+                </div>
+                <div className="insight-card">
+                  <h3>🎯 Saran Bisnis / Tindak Lanjut</h3>
+                  {insight.data.saran_bisnis.length > 0 && <ul>{insight.data.saran_bisnis.map((s, i) => <li key={i}>{s}</li>)}</ul>}
+                </div>
+                <p className="sub">Insight ini otomatis disertakan pada ekspor laporan (.xlsx) sebagai lembar “Insight AI”. Hasil AI bersifat pendamping analisis; tetap verifikasi dengan data dan pertimbangan bisnis Anda.</p>
+              </>
+            )}
+            {!insight && !insightLoading && !insightError && (
+              <div className="info">Belum ada insight. Klik tombol <b>Generate Insight & Saran AI</b> untuk mendapatkan ringkasan, analisis penyebab, dan saran bisnis berdasarkan kondisi model saat ini.</div>
+            )}
           </>)}
         </>)}
       </main>
