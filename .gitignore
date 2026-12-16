@@ -1,3 +1,5 @@
 node_modules
 .next
 PRD.md
+.env.local
+panduan_prompt_pengembangan_aplikasi_na_ve_bayes_ai.md
