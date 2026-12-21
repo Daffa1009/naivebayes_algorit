@@ -52,3 +52,15 @@ code{font-size:.85rem;word-break:break-word}
 .insight-card li{margin:6px 0}
 .insight-loading{animation:insightPulse 1.4s ease-in-out infinite}
 @keyframes insightPulse{0%,100%{opacity:1}50%{opacity:.65}}
+.resp-picker{border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin:4px 0 14px;background:#fff}
+.resp-picker label{margin-top:0}
+.resp-picker select{margin-top:8px}
+.resp-hint{font-size:.82rem;color:#777;margin:8px 0 0}
+.resp-meta{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 14px}
+.pill{display:inline-flex;align-items:center;gap:6px;max-width:100%;border:1px solid var(--line);background:#F7F6F3;border-radius:999px;padding:4px 12px;font-size:.85rem;line-height:1.4}
+.pill b{font-weight:600}
+.pill.ok{background:#E6F4EC;border-color:#B7DCC7;color:var(--green)}
+.pill.no{background:#FDECEC;border-color:#F3C9C9;color:var(--red)}
+.pill.uji{background:#EAF2FD;border-color:#C3D9F5;color:#1C4E9B}
+.pill.latih{background:#FFF8E1;border-color:#EFE0AE;color:#7A5B00}
+.resp-note{flex:1 1 100%;margin:0;font-size:.82rem;color:#7A5B00}

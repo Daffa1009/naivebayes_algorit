@@ -30,7 +30,8 @@ GROQ_API_KEY=isi_api_key_groq_anda
 2. Sidebar > Pengaturan: pilih kolom target, centang fitur (matikan kolom kode/nama), atur Laplace α dan pembagian data.
 3. Kolom angka dengan banyak nilai otomatis dikelompokkan ke 3 rentang (bisa diubah, 0 = tanpa binning).
 4. Lima tab: Prediksi, Prior & Likelihood, Evaluasi Model, Dataset, dan Insight & Saran AI. Tombol "Unduh hasil" mengekspor ke Excel.
-5. Agar sama dengan Excel manual: isi satu kolom dengan `Latih`/`Uji` lalu pilih "Pakai kolom Latih/Uji".
+5. Bila dataset punya kolom kode/nama responden (mis. `Kode_Responden`, `Nama_Inisial`), tab Prediksi menampilkan **Pilih Responden** (dengan pencarian). Memilih responden mengisi fitur otomatis, langsung menghitung klasifikasi, serta menampilkan kelas aktual, lencana Benar/Salah, dan status Data Latih/Data Uji sesuai split aktif.
+6. Agar sama dengan Excel manual: isi satu kolom dengan `Latih`/`Uji` lalu pilih "Pakai kolom Latih/Uji".
 
 ## Tab "Insight & Saran AI"
 - **Tanpa database / stateless**: dibuat manual lewat tombol **Generate Insight & Saran AI** (tidak otomatis saat slider/parameter digeser, hemat kuota). Ada indikator loading dan pesan error yang jelas.

@@ -48,6 +48,8 @@ Tidak Tidak Tidak Tidak Berlebihan Tidak`),
 
 type InsightData = { ringkasan: string; penyebab: string[]; saran_bisnis: string[]; provider?: string };
 type InsightState = { data: InsightData; fp: string; at: string };
+type Respondent = { i: number; code: string; name: string; label: string };
+type OutState = { name: string; r: ReturnType<typeof predict>; x: Record<string, string>; resp?: number };
 
 const insightToText = (d: InsightData) => [
   'Ringkasan Hasil',
@@ -76,7 +78,9 @@ export default function Home() {
   const [tab, setTab] = useState(0);
   const [inp, setInp] = useState<Record<string, string>>({});
   const [who, setWho] = useState('Pelanggan Baru');
-  const [out, setOut] = useState<null | { name: string; r: ReturnType<typeof predict>; x: Record<string, string> }>(null);
+  const [out, setOut] = useState<OutState | null>(null);
+  const [respId, setRespId] = useState<number | null>(null);
+  const [respQ, setRespQ] = useState('');
   const [caseTitle, setCaseTitle] = useState(DEFAULT_TITLE);
   const [editingTitle, setEditingTitle] = useState(false);
   const [draftTitle, setDraftTitle] = useState('');
@@ -95,7 +99,7 @@ export default function Home() {
     const features = hs.slice(0, -1).filter((h) => new Set(rs.map((r) => String(r[h]))).size <= 0.9 * rs.length);
     const bins: Record<string, number> = {}; hs.forEach((h) => { if (isNumericCol(rs, h)) bins[h] = 3; });
     insightReq.current++;
-    setRows(rs); setSrc(label); setOut(null); setInp({}); setTab(0); setCaseTitle(title || DEFAULT_TITLE);
+    setRows(rs); setSrc(label); setOut(null); setInp({}); setRespId(null); setRespQ(''); setTab(0); setCaseTitle(title || DEFAULT_TITLE);
     setInsight(null); setInsightLoading(false); setInsightError(''); setInsightCopied(false);
     setCfg({ target, features, alpha: 1, bins, split, ratio: 0.2, seed: 42, splitCol: hs.find((h) => /split|latih|uji/i.test(h)) || '' });
   }
@@ -114,6 +118,56 @@ export default function Home() {
   const ok = !!b && !b.err;
   const val = (f: string) => inp[f] ?? b!.values[f][0];
   const idCol = cfg ? headers.find((h) => h !== cfg.target && !cfg.features.includes(h)) : undefined;
+
+  // Kolom kode & nama responden bersifat opsional; bila tidak ada, fitur "Pilih Responden" disembunyikan.
+  const codeCol = useMemo(
+    () => headers.find((h) => h !== cfg?.target && /^kode([\s_]*responden)?$/i.test(h)) ?? headers.find((h) => h !== cfg?.target && /kode/i.test(h)) ?? null,
+    [headers, cfg?.target],
+  );
+  const nameCol = useMemo(
+    () => headers.find((h) => h !== cfg?.target && /^nama([\s_]*(inisial|responden|lengkap))?$/i.test(h)) ?? headers.find((h) => h !== cfg?.target && /nama/i.test(h)) ?? null,
+    [headers, cfg?.target],
+  );
+  const respondents = useMemo<Respondent[]>(() => {
+    if (!b || b.err || !cfg || (!codeCol && !nameCol)) return [];
+    return b.raw.map((r, i) => {
+      const code = codeCol ? String(r[codeCol] ?? '').trim() : '';
+      const name = nameCol ? String(r[nameCol] ?? '').trim() : '';
+      const label = code && name ? `${code} - ${name}` : code || name || `Baris ${i + 1}`;
+      return { i, code, name, label };
+    });
+  }, [b, cfg, codeCol, nameCol]);
+  const respList = useMemo(() => {
+    const q = respQ.trim().toLowerCase();
+    if (!q) return respondents;
+    const hit = respondents.filter((r) => r.label.toLowerCase().includes(q) || r.code.toLowerCase().includes(q) || r.name.toLowerCase().includes(q));
+    const sel = respId != null ? respondents.find((r) => r.i === respId) : undefined;
+    return sel && !hit.includes(sel) ? [sel, ...hit] : hit;
+  }, [respondents, respQ, respId]);
+  const testSet = useMemo(() => new Set(b && !b.err ? b.test : []), [b]);
+  const respInfo = out && out.resp != null && ok && b
+    ? { actual: b.y[out.resp] ?? '', pred: out.r.probs ? b.classes[out.r.best] : null, isTest: testSet.has(out.resp) }
+    : null;
+
+  // Satu pintu prediksi: dipakai oleh tombol manual maupun "Pilih Responden".
+  function runPredict(x: Record<string, string>, name: string, resp?: number) {
+    if (!b) return;
+    setOut({ name, r: predict(b, x), x, resp });
+  }
+  function pickRespondent(v: string) {
+    if (!b || !ok) return;
+    if (v === '') { setRespId(null); setOut((o) => (o && o.resp != null ? null : o)); return; }
+    const i = Number(v);
+    const row = respondents.find((r) => r.i === i);
+    if (!row) return;
+    const x = Object.fromEntries(b.features.map((f) => [f, b.X[i][f]]));
+    setRespId(i); setInp(x); setWho(row.label);
+    runPredict(x, row.label, i);
+  }
+  function changeInput(f: string, v: string) {
+    setInp((p) => ({ ...p, [f]: v }));
+    if (respId != null) { setRespId(null); setOut((o) => (o && o.resp != null ? null : o)); }
+  }
 
   // Ringkasan statistik saja (tanpa data mentah) untuk dikirim ke /api/insight.
   const insightPayload = useMemo(() => {
@@ -308,13 +362,30 @@ export default function Home() {
 
           {tab === 0 && (<div className="cols"><div>
             <h2>Panel Input Data Baru</h2>
+            {respondents.length > 0 && (<div className="resp-picker">
+              <label htmlFor="resp-search">Pilih Responden</label>
+              <input id="resp-search" type="search" value={respQ} onChange={(e) => setRespQ(e.target.value)} placeholder="Cari kode atau nama responden…" autoComplete="off" />
+              <select aria-label="Pilih Responden" value={respId ?? ''} onChange={(e) => pickRespondent(e.target.value)}>
+                <option value="">— Pilih responden —</option>
+                {respList.map((r) => <option key={r.i} value={r.i}>{r.label}</option>)}
+              </select>
+              <p className="resp-hint">{respList.length
+                ? 'Responden terpilih otomatis mengisi fitur dan menghitung klasifikasi. Mengubah fitur secara manual akan mengosongkan pilihan responden.'
+                : 'Tidak ada responden yang cocok dengan pencarian.'}</p>
+            </div>)}
             <label>Nama / inisial</label><input value={who} onChange={(e) => setWho(e.target.value)} />
-            {b.features.map((f) => (<div key={f}><label>{f}</label><select value={val(f)} onChange={(e) => setInp({ ...inp, [f]: e.target.value })}>{b.values[f].map((v) => <option key={v}>{v}</option>)}</select></div>))}
-            <button className="btn" onClick={() => { const x = Object.fromEntries(b.features.map((f) => [f, val(f)])); setOut({ name: who, r: predict(b, x), x }); }}>Klasifikasikan</button>
+            {b.features.map((f) => (<div key={f}><label>{f}</label><select value={val(f)} onChange={(e) => changeInput(f, e.target.value)}>{b.values[f].map((v) => <option key={v}>{v}</option>)}</select></div>))}
+            <button className="btn" onClick={() => runPredict(Object.fromEntries(b.features.map((f) => [f, val(f)])), who, respId ?? undefined)}>Klasifikasikan</button>
           </div><div>
             <h2>Hasil Klasifikasi & Probabilitas Posterior</h2>
             {out && (out.r.probs ? (<>
               <div className="card" style={{ background: COL[out.r.best % COL.length] }}>Prediksi {cfg.target} untuk {out.name}<b>{b.classes[out.r.best]} · {pct(out.r.probs[out.r.best])}</b></div>
+              {respInfo && (<div className="resp-meta">
+                <span className="pill">Kelas aktual: <b>{respInfo.actual || '—'}</b></span>
+                {respInfo.pred && <span className={`pill ${respInfo.pred === respInfo.actual ? 'ok' : 'no'}`}>{respInfo.pred === respInfo.actual ? '✔ Benar' : '✘ Salah'}</span>}
+                <span className={`pill ${respInfo.isTest ? 'uji' : 'latih'}`}>{respInfo.isTest ? 'Data Uji' : 'Data Latih'}</span>
+                {!respInfo.isTest && <p className="resp-note">Data latih sudah dilihat model, hasilnya cenderung terlalu bagus.</p>}
+              </div>)}
               <T h={['Kelas', 'Skor (prior × likelihood)', 'Probabilitas']} r={b.classes.map((c, i) => [c, sc(out.r.scores[i]), pct(out.r.probs![i])])} />
               <Bars labels={b.classes} vals={out.r.probs.map((p) => p * 100)} max={100} />
               <details><summary>Lihat rincian perhitungan</summary>
