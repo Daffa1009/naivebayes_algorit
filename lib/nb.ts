@@ -68,3 +68,83 @@ export function build(all: Row[], cfg: Cfg): Built {
   if (cfg.alpha === 0) b.warns.push('Laplace α = 0: nilai fitur yang tidak muncul pada suatu kelas membuat skor kelas itu menjadi 0.');
   return b;
 }
+
+/* ------------------------------------------------------------------ *
+ * Validasi Leave-One-Out (LOO).
+ * Memakai konfigurasi fitur, kategori, dan pembobotan Laplace yang sama
+ * dengan build(); tiap baris diuji dengan model yang dilatih dari
+ * seluruh baris lain (count baris tersebut dikurangi 1). Prediksi tetap
+ * memakai fungsi predict() yang sama sehingga rumus tidak berubah.
+ * ------------------------------------------------------------------ */
+export type LooContext = {
+  n: number;
+  classes: string[];
+  features: string[];
+  X: Record<string, string>[];
+  y: string[];
+  values: Record<string, string[]>;
+  totalN: Record<string, number>;
+  totalCnt: Record<string, Record<string, Record<string, number>>>;
+};
+export type LooRow = { i: number; actual: string; pred: string; correct: boolean; probs: number[] | null };
+export type LooSummary = {
+  n: number; correct: number; wrong: number; accuracy: number;
+  perClass: { kelas: string; n: number; correct: number; wrong: number; accuracy: number }[];
+  rows: LooRow[];
+};
+
+export function looContext(b: Built): LooContext {
+  const totalN: Record<string, number> = Object.fromEntries(b.classes.map((c) => [c, 0]));
+  const totalCnt: LooContext['totalCnt'] = {};
+  b.features.forEach((f) => {
+    totalCnt[f] = {};
+    b.values[f].forEach((v) => { totalCnt[f][v] = Object.fromEntries(b.classes.map((c) => [c, 0])); });
+  });
+  b.X.forEach((x, i) => {
+    const c = b.y[i];
+    totalN[c] = (totalN[c] ?? 0) + 1;
+    b.features.forEach((f) => {
+      const v = x[f];
+      if (!totalCnt[f][v]) totalCnt[f][v] = Object.fromEntries(b.classes.map((cc) => [cc, 0]));
+      totalCnt[f][v][c] = (totalCnt[f][v][c] ?? 0) + 1;
+    });
+  });
+  return { n: b.X.length, classes: b.classes, features: b.features, X: b.X, y: b.y, values: b.values, totalN, totalCnt };
+}
+
+export function looFold(ctx: LooContext, i: number, alpha: number): LooRow {
+  const { classes, features, X, y, values, totalN, totalCnt } = ctx;
+  const xi = X[i]; const yi = y[i];
+  const N: Record<string, number> = {};
+  const prior: Record<string, number> = {};
+  classes.forEach((c) => {
+    N[c] = (totalN[c] ?? 0) - (yi === c ? 1 : 0);
+    prior[c] = ctx.n > 1 ? N[c] / (ctx.n - 1) : 0;
+  });
+  const lik = (f: string, v: string, c: string) => {
+    const base = totalCnt[f]?.[v]?.[c] ?? 0;
+    const adj = base - (xi[f] === v && yi === c ? 1 : 0);
+    return (adj + alpha) / (N[c] + alpha * values[f].length);
+  };
+  const model = { classes, features, N, prior, lik } as Built;
+  const p = predict(model, xi);
+  const pred = p.best >= 0 ? classes[p.best] : '-';
+  return { i, actual: yi, pred, correct: pred === yi, probs: p.probs };
+}
+
+export function summarizeLoo(ctx: LooContext, rows: LooRow[]): LooSummary {
+  const n = rows.length;
+  const correct = rows.filter((r) => r.correct).length;
+  const perClass = ctx.classes.map((kelas) => {
+    const own = rows.filter((r) => r.actual === kelas);
+    const ok = own.filter((r) => r.correct).length;
+    return { kelas, n: own.length, correct: ok, wrong: own.length - ok, accuracy: own.length ? ok / own.length : 0 };
+  });
+  return { n, correct, wrong: n - correct, accuracy: n ? correct / n : 0, perClass, rows };
+}
+
+export function leaveOneOut(b: Built, alpha: number): LooSummary {
+  const ctx = looContext(b);
+  const rows = ctx.X.map((_, i) => looFold(ctx, i, alpha));
+  return summarizeLoo(ctx, rows);
+}
